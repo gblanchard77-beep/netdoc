@@ -13,7 +13,9 @@ import android.location.LocationManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
+import android.net.Uri
 import android.os.Looper
+import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
@@ -29,6 +31,7 @@ import com.netdoc.core.DnsTime
 import com.netdoc.core.Grade
 import com.netdoc.core.Heatmap
 import com.netdoc.core.Latency
+import com.netdoc.core.ReleaseInfo
 import com.netdoc.core.RoomReading
 import com.netdoc.core.Probes
 import com.netdoc.core.Report
@@ -54,6 +57,8 @@ class MainActivity : Activity() {
     private var pendingScanOnly = false
     private var last: Pair<Snapshot, Verdict>? = null
     private var gauge: SpeedGauge? = null
+    private lateinit var banner: LinearLayout
+    @Volatile private var updating = false
 
     // Dark palette: deep navy background, slightly lighter cards, one cyan accent.
     private val bg = Color.parseColor("#0B1220")
@@ -91,6 +96,7 @@ class MainActivity : Activity() {
             text("NetDoc", 34f, bold = true).apply { letterSpacing = -0.02f },
         )
         root.addView(text("Find out what's really wrong with your Wi-Fi.", 15f, color = grey), lp(top = 2))
+        root.addView(text("Build ${installedBuild()}", 12f, color = grey), lp(top = 2))
 
         runBtn = primaryButton("Diagnose my Wi-Fi") { start(scanOnly = false) }
         root.addView(
@@ -114,11 +120,27 @@ class MainActivity : Activity() {
         row3.addView(tile("History") { historyDialog() }, tileLp())
         root.addView(row3, lp(top = 0))
 
+        if (Updater.enabled) {
+            root.addView(
+                tile("Check for update") { checkUpdate(silent = false) },
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(50)).apply {
+                    setMargins(dp(4), dp(4), dp(4), dp(4))
+                },
+            )
+        }
+        banner = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        root.addView(banner, lp(top = 10))
+
         status = text("Tap Diagnose to start. Stand where the problem happens.", 14f, color = grey)
         root.addView(status, lp(top = 14))
 
         results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(results, lp(top = 8))
+
+        if (Updater.enabled) checkUpdate(silent = true)
     }
 
     private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
@@ -512,6 +534,76 @@ class MainActivity : Activity() {
             "${fmt.format(Date(it.time))} · ${it.node} · $d $u · $g\n${it.headline}"
         }
         AlertDialog.Builder(this).setTitle("Recent tests").setMessage(body).setPositiveButton("Close", null).show()
+    }
+
+    // ---------------------------------------------------------------- self-update (sideload builds only)
+
+    @Suppress("DEPRECATION")
+    private fun installedBuild(): Int =
+        try { packageManager.getPackageInfo(packageName, 0).versionCode } catch (e: Exception) { 0 }
+
+    /** Looks at the latest GitHub release. Silent checks only show the banner; manual checks also report in the status line. */
+    private fun checkUpdate(silent: Boolean) {
+        if (!silent) status.text = "Checking for updates…"
+        Thread {
+            val info = try { Updater.fetchLatest() } catch (e: Exception) { null }
+            val mine = installedBuild()
+            ui.post {
+                if (info == null) {
+                    if (!silent) status.text = "Couldn't check for updates. Are you online?"
+                } else if (info.versionCode > mine) {
+                    showUpdateBanner(info, mine)
+                    if (!silent) status.text = "Update available: build ${info.versionCode}."
+                } else if (!silent) {
+                    status.text = "You're on the latest version (build $mine)."
+                }
+            }
+        }.start()
+    }
+
+    private fun showUpdateBanner(info: ReleaseInfo, mine: Int) {
+        banner.removeAllViews()
+        banner.visibility = View.VISIBLE
+        val c = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = shape(Color.parseColor("#0C2A33"), 18, cyan)
+            addView(text("Update available", 16f, bold = true, color = cyan))
+            addView(text("Build ${info.versionCode} is ready. You have build $mine.", 14f), lp(top = 2))
+        }
+        c.addView(
+            primaryButton("Update now") { startUpdate(info) },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48)).apply { topMargin = dp(12) },
+        )
+        banner.addView(c)
+    }
+
+    private fun startUpdate(info: ReleaseInfo) {
+        if (updating) return
+        if (!packageManager.canRequestPackageInstalls()) {
+            AlertDialog.Builder(this)
+                .setTitle("Allow NetDoc to update itself")
+                .setMessage("Android needs your OK once. On the next screen, turn on the switch for NetDoc, then come back and tap Update now.")
+                .setPositiveButton("Continue") { _, _ ->
+                    startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+            return
+        }
+        updating = true
+        Thread {
+            try {
+                setStatus("Downloading update…")
+                val apk = Updater.download(this, info) { p -> setStatus("Downloading update… $p%") }
+                setStatus("Installing. Confirm when Android asks.")
+                Updater.install(this, apk)
+            } catch (e: Exception) {
+                setStatus("Update failed: ${e.message ?: e.javaClass.simpleName}")
+            } finally {
+                updating = false
+            }
+        }.start()
     }
 
     // ---------------------------------------------------------------- room-by-room signal map

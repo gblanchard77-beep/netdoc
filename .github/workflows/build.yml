@@ -20,15 +20,15 @@ jobs:
       - name: Accept SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
       - name: Test and build
-        run: gradle testDebugUnitTest assembleDebug --no-daemon --stacktrace
+        run: gradle testSideloadDebugUnitTest assembleSideloadDebug assemblePlayDebug -PbuildNumber=${{ github.run_number }} --no-daemon --stacktrace
       - uses: actions/upload-artifact@v4
         with:
           name: netdoc-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: app/build/outputs/apk/sideload/debug/app-sideload-debug.apk
       - name: Publish APK as a release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk NetDoc.apk
+          cp app/build/outputs/apk/sideload/debug/app-sideload-debug.apk NetDoc.apk
           gh release delete latest --yes --cleanup-tag || true
-          gh release create latest NetDoc.apk --title "NetDoc (latest build)" --notes "Debug build for sideloading on Android." --prerelease
+          gh release create latest NetDoc.apk --title "NetDoc (latest build)" --notes "Debug build for sideloading on Android. versionCode=${{ github.run_number }}" --prerelease
