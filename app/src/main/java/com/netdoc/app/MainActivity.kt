@@ -26,7 +26,10 @@ import com.netdoc.core.Channels
 import com.netdoc.core.Culprit
 import com.netdoc.core.Diagnose
 import com.netdoc.core.DnsTime
+import com.netdoc.core.Grade
+import com.netdoc.core.Heatmap
 import com.netdoc.core.Latency
+import com.netdoc.core.RoomReading
 import com.netdoc.core.Probes
 import com.netdoc.core.Report
 import com.netdoc.core.Severity
@@ -87,6 +90,11 @@ class MainActivity : Activity() {
         row2.addView(button("Plan speed") { planDialog() }, weight())
         row2.addView(button("History") { historyDialog() }, weight())
         root.addView(row2, lp(top = 0))
+
+        val row3 = row()
+        row3.addView(button("Add room reading") { addRoomPrompt() }, weight())
+        row3.addView(button("Room map") { showRooms() }, weight())
+        root.addView(row3, lp(top = 0))
 
         status = text("Tap Diagnose to start. Stand where the problem happens.", 14f, color = grey)
         root.addView(status, lp(top = 12))
@@ -415,12 +423,125 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setTitle("Recent tests").setMessage(body).setPositiveButton("Close", null).show()
     }
 
+    // ---------------------------------------------------------------- room-by-room signal map
+
+    private fun addRoomPrompt() {
+        if (running) return
+        val input = EditText(this).apply {
+            hint = "e.g. Master bedroom"
+            setPadding(dp(20), dp(12), dp(20), dp(12))
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Which room are you standing in?")
+            .setMessage("Stand where you'd normally use your phone or laptop, then tap Measure. Takes about 10 seconds.")
+            .setView(input)
+            .setPositiveButton("Measure") { _, _ ->
+                val name = input.text.toString().trim()
+                if (name.isNotEmpty()) measureRoom(name)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun measureRoom(room: String) {
+        if (!hasPerm()) {
+            requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION), 1)
+            return
+        }
+        if (!locationOn()) {
+            status.text = "Turn on Location from your quick settings, then try again."
+            return
+        }
+        running = true
+        runBtn.isEnabled = false
+        scanBtn.isEnabled = false
+        setStatus("Measuring $room…")
+        Thread {
+            try {
+                val link = reader.link()
+                if (link == null) {
+                    setStatus("Connect to Wi-Fi first (and make sure Location is on).")
+                } else {
+                    val aps = reader.scan().filter { it.ssid == link.ssid }
+                    val gw = reader.gatewayAndDns().first
+                    val gwMs = gw?.let { Probes.gatewayLatency(it)?.avgMs }
+                    store.addRoom(RoomReading(room, System.currentTimeMillis(), link.ssid, link.bssid, link.rssi, link.freqMhz, gwMs, aps))
+                    ui.post { showRooms() }
+                    setStatus("Saved $room. Walk to the next room and tap Add room reading again.")
+                }
+            } catch (e: Exception) {
+                setStatus("Something failed: ${e.message ?: e.javaClass.simpleName}")
+            } finally {
+                ui.post {
+                    running = false
+                    runBtn.isEnabled = true
+                    scanBtn.isEnabled = true
+                }
+            }
+        }.start()
+    }
+
+    private fun gradeColor(g: Grade) = when (g) {
+        Grade.GREAT -> green
+        Grade.GOOD -> Color.parseColor("#7CB342")
+        Grade.FAIR -> amber
+        Grade.POOR -> red
+    }
+
+    private fun showRooms() {
+        val link = reader.link()
+        results.removeAllViews()
+        if (link == null) {
+            addCard(card().apply { addView(text("Connect to Wi-Fi to see your room map.", 14f)) })
+            return
+        }
+        val rooms = store.rooms(link.ssid)
+        val names = store.nodeNames()
+        addCard(card().apply {
+            addView(text("Room map for \"${link.ssid}\"", 16f, bold = true))
+            if (rooms.isEmpty()) {
+                addView(text("No rooms yet. Walk to a room, tap Add room reading, and name it. Repeat for each room you care about.", 14f, color = grey), lp(top = 4))
+            }
+            for (r in rooms) {
+                val g = Heatmap.grade(r.rssi)
+                val node = names[r.bssid] ?: "node …${r.bssid.takeLast(5)}"
+                addView(text("${r.room}: ${Heatmap.label(g)}", 15f, bold = true, color = gradeColor(g)), lp(top = 10))
+                val barWidth = dp(((r.rssi + 95).coerceIn(4, 55)) * 5)
+                addView(
+                    View(this@MainActivity).apply {
+                        background = GradientDrawable().apply { setColor(gradeColor(g)); cornerRadius = dp(5).toFloat() }
+                    },
+                    LinearLayout.LayoutParams(barWidth, dp(10)).apply { topMargin = dp(3) },
+                )
+                addView(text("${r.rssi} dBm on $node", 13f, color = grey), lp(top = 2))
+            }
+            if (rooms.isNotEmpty()) {
+                addView(button("Clear all rooms") {
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("Clear room map?")
+                        .setMessage("Removes all room readings for \"${link.ssid}\".")
+                        .setPositiveButton("Clear") { _, _ -> store.clearRooms(link.ssid); showRooms() }
+                        .setNegativeButton("Cancel", null)
+                        .show()
+                }, lp(top = 10))
+            }
+        })
+        val advice = Heatmap.advice(rooms, names)
+        if (advice.isNotEmpty()) {
+            addCard(card().apply {
+                addView(text("What to do", 16f, bold = true))
+                for (a in advice) addView(text(a, 14f), lp(top = 6))
+            })
+        }
+    }
+
     private fun shareReport() {
         val (snap, verdict) = last ?: run {
             status.text = "Run a diagnosis first, then share the report."
             return
         }
-        val text = Report.build(snap, verdict, store.planDown())
+        val roomText = snap.link?.let { Heatmap.text(store.rooms(it.ssid), store.nodeNames()) } ?: ""
+        val text = Report.build(snap, verdict, store.planDown()) + (if (roomText.isNotEmpty()) "\n$roomText" else "")
         val send = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_SUBJECT, "Network test report")
