@@ -107,11 +107,42 @@ object Probes {
 
     // ---- throughput ----------------------------------------------------------------------
 
+    /**
+     * Watches a shared byte counter for [seconds]. Every 250 ms it reports the speed over the last second
+     * through [onProgress] (for a live meter). The returned final figure ignores the first second (TCP ramp-up).
+     */
+    private fun sample(counter: AtomicLong, seconds: Int, onProgress: ((Double) -> Unit)?): Double? {
+        val start = System.nanoTime()
+        var warmBytes = -1L
+        var warmTime = 0L
+        val window = ArrayDeque<Pair<Long, Long>>()
+        window.addLast(start to counter.get())
+        while (true) {
+            Thread.sleep(250)
+            val now = System.nanoTime()
+            val bytes = counter.get()
+            window.addLast(now to bytes)
+            while (window.size > 1 && now - window.first().first > 1_000_000_000L) window.removeFirst()
+            val oldest = window.first()
+            val dt = (now - oldest.first) / 1e9
+            if (dt > 0 && onProgress != null) onProgress((bytes - oldest.second) * 8 / dt / 1e6)
+            val elapsed = (now - start) / 1e9
+            if (warmBytes < 0 && elapsed >= 1.0) {
+                warmBytes = bytes
+                warmTime = now
+            }
+            if (elapsed >= seconds) {
+                if (warmBytes < 0 || bytes - warmBytes <= 0) return null
+                return (bytes - warmBytes) * 8 / ((now - warmTime) / 1e9) / 1e6
+            }
+        }
+    }
+
     private const val DOWN_URL = "https://speed.cloudflare.com/__down?bytes=50000000"
     private const val UP_URL = "https://speed.cloudflare.com/__up"
 
     /** Parallel download for [seconds]; the first second is ignored to skip TCP ramp-up. */
-    fun downloadMbps(seconds: Int = 8, streams: Int = 4): Double? {
+    fun downloadMbps(seconds: Int = 8, streams: Int = 4, onProgress: ((Double) -> Unit)? = null): Double? {
         val counter = AtomicLong(0)
         val stop = AtomicBoolean(false)
         val conns = java.util.Collections.synchronizedList(ArrayList<HttpURLConnection>())
@@ -139,12 +170,7 @@ object Probes {
             }.apply { isDaemon = true; start() }
         }
         return try {
-            Thread.sleep(1000)
-            val b0 = counter.get(); val t0 = System.nanoTime()
-            Thread.sleep((seconds - 1) * 1000L)
-            val b1 = counter.get(); val t1 = System.nanoTime()
-            val secs = (t1 - t0) / 1e9
-            if (b1 - b0 <= 0) null else (b1 - b0) * 8 / secs / 1e6
+            sample(counter, seconds, onProgress)
         } finally {
             stop.set(true)
             synchronized(conns) { conns.forEach { runCatching { it.disconnect() } } }
@@ -153,7 +179,7 @@ object Probes {
     }
 
     /** Parallel upload for [seconds]; the first second is ignored. */
-    fun uploadMbps(seconds: Int = 6, streams: Int = 3): Double? {
+    fun uploadMbps(seconds: Int = 6, streams: Int = 3, onProgress: ((Double) -> Unit)? = null): Double? {
         val counter = AtomicLong(0)
         val stop = AtomicBoolean(false)
         val conns = java.util.Collections.synchronizedList(ArrayList<HttpURLConnection>())
@@ -188,12 +214,7 @@ object Probes {
             }.apply { isDaemon = true; start() }
         }
         return try {
-            Thread.sleep(1000)
-            val b0 = counter.get(); val t0 = System.nanoTime()
-            Thread.sleep((seconds - 1) * 1000L)
-            val b1 = counter.get(); val t1 = System.nanoTime()
-            val secs = (t1 - t0) / 1e9
-            if (b1 - b0 <= 0) null else (b1 - b0) * 8 / secs / 1e6
+            sample(counter, seconds, onProgress)
         } finally {
             stop.set(true)
             synchronized(conns) { conns.forEach { runCatching { it.disconnect() } } }

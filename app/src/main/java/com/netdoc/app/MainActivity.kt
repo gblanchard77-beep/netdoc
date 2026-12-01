@@ -38,6 +38,7 @@ import com.netdoc.core.Verdict
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
 
 class MainActivity : Activity() {
 
@@ -52,6 +53,7 @@ class MainActivity : Activity() {
     @Volatile private var running = false
     private var pendingScanOnly = false
     private var last: Pair<Snapshot, Verdict>? = null
+    private var gauge: SpeedGauge? = null
 
     private val red = Color.parseColor("#C62828")
     private val amber = Color.parseColor("#E65100")
@@ -139,6 +141,15 @@ class MainActivity : Activity() {
     private fun addCard(c: View) = results.addView(c, lp(top = 8))
 
     private fun setStatus(s: String) = ui.post { status.text = s }
+
+    /** Runs [f] on the UI thread and waits for it to finish (call only from a worker thread). */
+    private fun onUiSync(f: () -> Unit) {
+        val latch = CountDownLatch(1)
+        ui.post {
+            try { f() } finally { latch.countDown() }
+        }
+        latch.await()
+    }
 
     // ---------------------------------------------------------------- permissions & start
 
@@ -229,10 +240,23 @@ class MainActivity : Activity() {
         Probes.dnsRtt("8.8.8.8")
         dns += DnsTime("Google (8.8.8.8)", Probes.dnsRtt("8.8.8.8"), true)
 
+        // Live speedometer in the results area while the speed tests run.
+        onUiSync {
+            results.removeAllViews()
+            val g = SpeedGauge(this)
+            gauge = g
+            g.start("Download")
+            addCard(card().apply { addView(g) })
+        }
         setStatus("Testing download speed (8 seconds)…")
-        val down = Probes.downloadMbps()
+        val down = Probes.downloadMbps(onProgress = { v -> ui.post { gauge?.setValue(v) } })
+        ui.post { gauge?.finish(down) }
+        Thread.sleep(900)
+        ui.post { gauge?.start("Upload") }
         setStatus("Testing upload speed (6 seconds)…")
-        val up = Probes.uploadMbps()
+        val up = Probes.uploadMbps(onProgress = { v -> ui.post { gauge?.setValue(v) } })
+        ui.post { gauge?.finish(up) }
+        Thread.sleep(900)
 
         val snap = Snapshot(System.currentTimeMillis(), link, aps, gwLat, net, dns, down, up, names)
         val verdict = Diagnose.run(snap, store.planDown())
