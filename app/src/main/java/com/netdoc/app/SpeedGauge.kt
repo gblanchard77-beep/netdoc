@@ -23,6 +23,7 @@ class SpeedGauge(context: Context) : View(context) {
     private var shown = 0f      // smoothed value actually drawn, so the needle glides
     private var scale = 50.0
     private var done = false
+    private var idleMode = true
 
     private val density = resources.displayMetrics.density
     private val cyan = Color.parseColor("#22D3EE")
@@ -67,6 +68,18 @@ class SpeedGauge(context: Context) : View(context) {
         shown = 0f
         scale = 50.0
         done = false
+        idleMode = false
+        invalidate()
+    }
+
+    /** Resting state before any test has run. */
+    fun idle() {
+        label = "Ready"
+        value = 0.0
+        shown = 0f
+        scale = 100.0
+        done = false
+        idleMode = true
         invalidate()
     }
 
@@ -135,7 +148,7 @@ class SpeedGauge(context: Context) : View(context) {
         caption.color = c1
         small.textSize = r * 0.2f
         canvas.drawText(label.uppercase(), cx, cy - r * 0.38f, caption)
-        val txt = if (shown >= 100) "%.0f".format(shown) else "%.1f".format(shown)
+        val txt = if (idleMode) "—" else if (shown >= 100) "%.0f".format(shown) else "%.1f".format(shown)
         canvas.drawText(txt, cx, cy + r * 0.22f, number)
         canvas.drawText("Mbps", cx, cy + r * 0.55f, small)
 

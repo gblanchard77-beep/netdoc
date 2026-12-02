@@ -1,6 +1,7 @@
 package com.netdoc.app
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
@@ -10,17 +11,19 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.location.LocationManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
-import android.net.Uri
 import android.os.Looper
 import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
-import android.widget.Button
+import android.view.ViewGroup
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -31,10 +34,10 @@ import com.netdoc.core.DnsTime
 import com.netdoc.core.Grade
 import com.netdoc.core.Heatmap
 import com.netdoc.core.Latency
-import com.netdoc.core.ReleaseInfo
-import com.netdoc.core.RoomReading
 import com.netdoc.core.Probes
+import com.netdoc.core.ReleaseInfo
 import com.netdoc.core.Report
+import com.netdoc.core.RoomReading
 import com.netdoc.core.Severity
 import com.netdoc.core.Snapshot
 import com.netdoc.core.Verdict
@@ -43,24 +46,40 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 
+private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
+private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
+
 class MainActivity : Activity() {
 
     private lateinit var reader: WifiReader
     private lateinit var store: Store
-    private lateinit var results: LinearLayout
-    private lateinit var status: TextView
-    private lateinit var runBtn: Button
-    private lateinit var scanBtn: Button
     private val ui = Handler(Looper.getMainLooper())
 
+    // Containers that get filled while the app runs.
+    private lateinit var results: LinearLayout      // Test tab: verdict, numbers, findings
+    private lateinit var nodesBox: LinearLayout     // Nodes tab
+    private lateinit var roomsBox: LinearLayout     // Rooms tab
+    private lateinit var historyBox: LinearLayout   // History tab
+    private lateinit var banner: LinearLayout       // update banner
+    private val statusViews = mutableListOf<TextView>()
+
+    private lateinit var runBtn: LinearLayout
+    private lateinit var runLabel: TextView
+    private lateinit var scanBtn: LinearLayout
+    private lateinit var addRoomBtn: LinearLayout
+
+    private val screens = mutableListOf<View>()
+    private val navPills = mutableListOf<FrameLayout>()
+    private val navIcons = mutableListOf<IconView>()
+    private val navLabels = mutableListOf<TextView>()
+
     @Volatile private var running = false
+    @Volatile private var updating = false
     private var pendingScanOnly = false
     private var last: Pair<Snapshot, Verdict>? = null
     private var gauge: SpeedGauge? = null
-    private lateinit var banner: LinearLayout
-    @Volatile private var updating = false
 
-    // Dark palette: deep navy background, slightly lighter cards, one cyan accent.
+    // Dark palette: deep navy background, lighter cards, cyan accent.
     private val bg = Color.parseColor("#0B1220")
     private val surface = Color.parseColor("#131C30")
     private val surface2 = Color.parseColor("#1A2640")
@@ -73,8 +92,9 @@ class MainActivity : Activity() {
     private val blue = Color.parseColor("#60A5FA")
     private val green = Color.parseColor("#34D399")
     private val grey = Color.parseColor("#8FA1C2")
+    private val darkInk = Color.parseColor("#04121F")
 
-    // ---------------------------------------------------------------- UI scaffolding
+    // ---------------------------------------------------------------- scaffolding
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -82,74 +102,165 @@ class MainActivity : Activity() {
         store = Store(this)
 
         window.statusBarColor = bg
-        window.navigationBarColor = bg
+        window.navigationBarColor = surface
 
-        val scroll = ScrollView(this).apply { setBackgroundColor(bg) }
+        val content = FrameLayout(this)
+        buildTestScreen(content)
+        buildNodesScreen(content)
+        buildRoomsScreen(content)
+        buildHistoryScreen(content)
+
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(44), dp(18), dp(28))
+            setBackgroundColor(bg)
         }
-        scroll.addView(root)
-        setContentView(scroll)
+        root.addView(content, LinearLayout.LayoutParams(MATCH, 0, 1f))
+        root.addView(View(this).apply { setBackgroundColor(line) }, LinearLayout.LayoutParams(MATCH, dp(1)))
+        root.addView(buildNav(), LinearLayout.LayoutParams(MATCH, WRAP))
+        setContentView(root)
 
-        root.addView(
-            text("NetDoc", 34f, bold = true).apply { letterSpacing = -0.02f },
-        )
-        root.addView(text("Find out what's really wrong with your Wi-Fi.", 15f, color = grey), lp(top = 2))
-        root.addView(text("Build ${installedBuild()}", 12f, color = grey), lp(top = 2))
+        select(0)
+        if (Updater.enabled) checkUpdate(silent = true)
+    }
 
-        runBtn = primaryButton("Diagnose my Wi-Fi") { start(scanOnly = false) }
-        root.addView(
-            runBtn,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(60)).apply { topMargin = dp(22) },
-        )
-
-        scanBtn = tile("Scan nodes") { start(scanOnly = true) }
-        val row1 = row()
-        row1.addView(scanBtn, tileLp())
-        row1.addView(tile("Room map") { showRooms() }, tileLp())
-        root.addView(row1, lp(top = 10))
-
-        val row2 = row()
-        row2.addView(tile("Add room reading") { addRoomPrompt() }, tileLp())
-        row2.addView(tile("Share report") { shareReport() }, tileLp())
-        root.addView(row2, lp(top = 0))
-
-        val row3 = row()
-        row3.addView(tile("Plan speed") { planDialog() }, tileLp())
-        row3.addView(tile("History") { historyDialog() }, tileLp())
-        root.addView(row3, lp(top = 0))
-
-        if (Updater.enabled) {
-            root.addView(
-                tile("Check for update") { checkUpdate(silent = false) },
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(50)).apply {
-                    setMargins(dp(4), dp(4), dp(4), dp(4))
-                },
-            )
+    private fun screen(title: String, subtitle: String, host: FrameLayout): LinearLayout {
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(22), dp(18), dp(24))
         }
+        col.addView(text(title, 30f, bold = true).apply { letterSpacing = -0.02f })
+        col.addView(text(subtitle, 14f, color = grey), lp(top = 2))
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(bg)
+            isVerticalScrollBarEnabled = false
+            addView(col)
+        }
+        host.addView(scroll, FrameLayout.LayoutParams(MATCH, MATCH))
+        screens += scroll
+        return col
+    }
+
+    private fun buildTestScreen(host: FrameLayout) {
+        val col = screen("NetDoc", "Find out what's really wrong with your Wi-Fi.", host)
+
+        // Hero: the ring gauge and one status line.
+        val g = SpeedGauge(this).also { it.idle() }
+        gauge = g
+        val hero = card().apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            addView(g, LinearLayout.LayoutParams(MATCH, WRAP))
+            addView(newStatus("Stand where the problem happens, then tap Start."), lp(top = 4))
+        }
+        col.addView(hero, lp(top = 18))
+
+        val (btn, label) = heroButton("Start test", Ic.BOLT) { start(scanOnly = false) }
+        runBtn = btn
+        runLabel = label
+        col.addView(btn, LinearLayout.LayoutParams(MATCH, dp(60)).apply { topMargin = dp(14) })
+
+        val actions = row()
+        actions.addView(tile("Share report", Ic.SHARE) { shareReport() }, tileLp())
+        actions.addView(tile("Plan speed", Ic.BOLT) { planDialog() }, tileLp())
+        col.addView(actions, lp(top = 8))
+
         banner = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
         }
-        root.addView(banner, lp(top = 10))
-
-        status = text("Tap Diagnose to start. Stand where the problem happens.", 14f, color = grey)
-        root.addView(status, lp(top = 14))
+        col.addView(banner, lp(top = 8))
 
         results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        root.addView(results, lp(top = 8))
+        col.addView(results, lp(top = 4))
 
-        if (Updater.enabled) checkUpdate(silent = true)
+        val foot = row().apply { gravity = Gravity.CENTER }
+        foot.addView(text("Build ${installedBuild()}", 12f, color = grey))
+        if (Updater.enabled) {
+            foot.addView(
+                text("  ·  Check for update", 12f, bold = true, color = cyan).apply {
+                    setOnClickListener { checkUpdate(silent = false) }
+                    setPadding(0, dp(8), 0, dp(8))
+                },
+            )
+        }
+        col.addView(foot, lp(top = 16))
     }
+
+    private fun buildNodesScreen(host: FrameLayout) {
+        val col = screen("Nodes", "Which one you're on, and who's crowding you.", host)
+        val (btn, _) = heroButton("Scan nodes", Ic.SCAN) { start(scanOnly = true) }
+        scanBtn = btn
+        col.addView(btn, LinearLayout.LayoutParams(MATCH, dp(56)).apply { topMargin = dp(18) })
+        col.addView(newStatus("Walk to another spot and scan again to see which node you land on."), lp(top = 10))
+        nodesBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(nodesBox, lp(top = 4))
+        nodesBox.addView(
+            emptyCard(Ic.WIFI, "No scan yet", "Tap Scan nodes to see which mesh node your phone is connected to and what's crowding your channel."),
+            lp(top = 8),
+        )
+    }
+
+    private fun buildRoomsScreen(host: FrameLayout) {
+        val col = screen("Rooms", "Check signal room by room.", host)
+        val (btn, _) = heroButton("Add room reading", Ic.PLUS) { addRoomPrompt() }
+        addRoomBtn = btn
+        col.addView(btn, LinearLayout.LayoutParams(MATCH, dp(56)).apply { topMargin = dp(18) })
+        col.addView(newStatus("Stand in a room, name it, and measure. Repeat for each room you care about."), lp(top = 10))
+        roomsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(roomsBox, lp(top = 4))
+    }
+
+    private fun buildHistoryScreen(host: FrameLayout) {
+        val col = screen("History", "Your recent tests.", host)
+        historyBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(historyBox, lp(top = 8))
+    }
+
+    private fun buildNav(): LinearLayout {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(surface)
+            setPadding(0, dp(8), 0, dp(8))
+        }
+        val items = listOf(Ic.GAUGE to "Test", Ic.WIFI to "Nodes", Ic.HOME to "Rooms", Ic.CLOCK to "History")
+        for ((i, navItem) in items.withIndex()) {
+            val icon = IconView(this, navItem.first, grey, 22)
+            val pill = FrameLayout(this).apply {
+                addView(icon, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.CENTER))
+            }
+            val label = text(navItem.second, 11f, bold = true, color = grey)
+            val item = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                isClickable = true
+                setOnClickListener { select(i) }
+                addView(pill, LinearLayout.LayoutParams(dp(60), dp(30)))
+                addView(label, lp(top = 2).apply { width = WRAP })
+            }
+            navPills += pill
+            navIcons += icon
+            navLabels += label
+            bar.addView(item, LinearLayout.LayoutParams(0, WRAP, 1f))
+        }
+        return bar
+    }
+
+    private fun select(index: Int) {
+        for ((i, s) in screens.withIndex()) s.visibility = if (i == index) View.VISIBLE else View.GONE
+        for (i in navPills.indices) {
+            val on = i == index
+            navPills[i].background = if (on) shape(Color.argb(46, 34, 211, 238), 15) else null
+            navIcons[i].setTint(if (on) cyan else grey)
+            navLabels[i].setTextColor(if (on) cyan else grey)
+        }
+        if (index == 2) showRooms()
+        if (index == 3) renderHistory()
+    }
+
+    // ---------------------------------------------------------------- view helpers
 
     private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
 
-    private fun lp(top: Int = 0) = LinearLayout.LayoutParams(
-        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
-    ).apply { topMargin = dp(top) }
-
-    private fun weight() = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+    private fun lp(top: Int = 0) = LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(top) }
 
     private fun row() = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
 
@@ -172,29 +283,46 @@ class MainActivity : Activity() {
             cornerRadius = dp(radiusDp).toFloat()
         }
 
-    /** The big call-to-action: cyan-to-blue gradient, dark text. */
-    private fun primaryButton(label: String, onClick: () -> Unit) = Button(this).apply {
-        text = label
-        isAllCaps = false
-        textSize = 18f
-        setTextColor(Color.parseColor("#04121F"))
-        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-        background = gradient(cyan, Color.parseColor("#3B82F6"), 18)
-        stateListAnimator = null
-        setOnClickListener { onClick() }
+    @SuppressLint("ClickableViewAccessibility")
+    private fun View.press() {
+        setOnTouchListener { v, e ->
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> v.alpha = 0.7f
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> v.alpha = if (v.isEnabled) 1f else 0.5f
+            }
+            false
+        }
     }
 
-    /** Small secondary button: dark rounded tile with a thin outline. */
-    private fun tile(label: String, onClick: () -> Unit) = Button(this).apply {
-        text = label
-        isAllCaps = false
-        textSize = 14f
-        setTextColor(textPri)
-        background = shape(surface2, 14, line)
-        stateListAnimator = null
-        minHeight = 0
-        minimumHeight = 0
-        setOnClickListener { onClick() }
+    /** Big gradient call-to-action with an icon. Returns the button and its label so the label can change. */
+    private fun heroButton(label: String, ic: Ic, onClick: () -> Unit): Pair<LinearLayout, TextView> {
+        val t = text(label, 17f, bold = true, color = darkInk)
+        val b = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            background = gradient(cyan, Color.parseColor("#3B82F6"), 20)
+            isClickable = true
+            setOnClickListener { onClick() }
+        }
+        b.addView(IconView(this, ic, darkInk, 22))
+        b.addView(t, LinearLayout.LayoutParams(WRAP, WRAP).apply { leftMargin = dp(10) })
+        b.press()
+        return b to t
+    }
+
+    /** Secondary action: dark rounded tile with a small cyan icon. */
+    private fun tile(label: String, ic: Ic, onClick: () -> Unit): LinearLayout {
+        val b = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            background = shape(surface2, 16, line)
+            isClickable = true
+            setOnClickListener { onClick() }
+        }
+        b.addView(IconView(this, ic, cyan, 20))
+        b.addView(text(label, 14f, bold = true), LinearLayout.LayoutParams(WRAP, WRAP).apply { leftMargin = dp(8) })
+        b.press()
+        return b
     }
 
     private fun tileLp() = LinearLayout.LayoutParams(0, dp(50), 1f).apply {
@@ -204,12 +332,57 @@ class MainActivity : Activity() {
     private fun card(fill: Int = surface) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(16), dp(14), dp(16), dp(14))
-        background = shape(fill, 18, line)
+        background = shape(fill, 20, line)
     }
 
-    private fun addCard(c: View) = results.addView(c, lp(top = 8))
+    private fun iconCircle(ic: Ic, color: Int, sizeDp: Int = 40): FrameLayout {
+        val f = FrameLayout(this)
+        f.background = GradientDrawable().apply {
+            setShape(GradientDrawable.OVAL)
+            setColor((color and 0x00FFFFFF) or 0x26000000)
+        }
+        f.addView(IconView(this, ic, color, sizeDp / 2 + 2), FrameLayout.LayoutParams(WRAP, WRAP, Gravity.CENTER))
+        f.layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
+        return f
+    }
 
-    private fun setStatus(s: String) = ui.post { status.text = s }
+    private fun pill(label: String, color: Int) = text(label, 11f, bold = true, color = color).apply {
+        letterSpacing = 0.08f
+        setPadding(dp(10), dp(4), dp(10), dp(4))
+        background = shape((color and 0x00FFFFFF) or 0x26000000, 12)
+    }
+
+    private fun emptyCard(ic: Ic, title: String, body: String) = card().apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        addView(iconCircle(ic, grey))
+        val col = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(text(title, 15f, bold = true))
+            addView(text(body, 13f, color = grey), lp(top = 2))
+        }
+        addView(col, LinearLayout.LayoutParams(0, WRAP, 1f).apply { leftMargin = dp(14) })
+    }
+
+    private fun addCard(c: View, box: LinearLayout = results) = box.addView(c, lp(top = 10))
+
+    private fun newStatus(initial: String): TextView {
+        val t = text(initial, 13f, color = grey).apply { gravity = Gravity.CENTER_HORIZONTAL }
+        statusViews += t
+        return t
+    }
+
+    private fun setStatusNow(s: String) = statusViews.forEach { it.text = s }
+
+    private fun setStatus(s: String) = ui.post { setStatusNow(s) }
+
+    private fun setBusy(busy: Boolean) {
+        for (v in listOf(runBtn, scanBtn, addRoomBtn)) {
+            v.isEnabled = !busy
+            v.alpha = if (busy) 0.5f else 1f
+        }
+        runLabel.text = if (busy) "Working…" else "Start test"
+    }
 
     /** Runs [f] on the UI thread and waits for it to finish (call only from a worker thread). */
     private fun onUiSync(f: () -> Unit) {
@@ -236,8 +409,10 @@ class MainActivity : Activity() {
         if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
             start(pendingScanOnly)
         } else {
-            status.text = "NetDoc needs Location permission only because Android requires it to read Wi-Fi details. " +
-                "Nothing about your location is stored or sent."
+            setStatusNow(
+                "NetDoc needs Location permission only because Android requires it to read Wi-Fi details. " +
+                    "Nothing about your location is stored or sent.",
+            )
         }
     }
 
@@ -249,13 +424,14 @@ class MainActivity : Activity() {
             return
         }
         if (!locationOn()) {
-            status.text = "Turn on Location from your quick settings (swipe down), then tap again. " +
-                "Android hides Wi-Fi details while Location is off."
+            setStatusNow(
+                "Turn on Location from your quick settings (swipe down), then tap again. " +
+                    "Android hides Wi-Fi details while Location is off.",
+            )
             return
         }
         running = true
-        runBtn.isEnabled = false
-        scanBtn.isEnabled = false
+        setBusy(true)
         Thread {
             try {
                 work(scanOnly)
@@ -264,8 +440,7 @@ class MainActivity : Activity() {
             } finally {
                 ui.post {
                     running = false
-                    runBtn.isEnabled = true
-                    scanBtn.isEnabled = true
+                    setBusy(false)
                 }
             }
         }.start()
@@ -283,10 +458,11 @@ class MainActivity : Activity() {
         if (scanOnly) {
             val snap = Snapshot(System.currentTimeMillis(), link, aps, null, null, emptyList(), null, null, names)
             ui.post {
-                results.removeAllViews()
                 renderNetworks(snap)
-                status.text = if (link == null) "Scan done, but you're not on Wi-Fi (or Android is hiding it)."
-                else "Scan done. Walk to another node and scan again to see which one you're on."
+                setStatusNow(
+                    if (link == null) "Scan done, but you're not on Wi-Fi (or Android is hiding it)."
+                    else "Scan done. Walk to another node and scan again to see which one you're on.",
+                )
             }
             return
         }
@@ -309,13 +485,10 @@ class MainActivity : Activity() {
         Probes.dnsRtt("8.8.8.8")
         dns += DnsTime("Google (8.8.8.8)", Probes.dnsRtt("8.8.8.8"), true)
 
-        // Live speedometer in the results area while the speed tests run.
+        // The hero gauge goes live while the speed tests run.
         onUiSync {
             results.removeAllViews()
-            val g = SpeedGauge(this)
-            gauge = g
-            g.start("Download")
-            addCard(card().apply { addView(g) })
+            gauge?.start("Download")
         }
         setStatus("Testing download speed (8 seconds)…")
         val down = Probes.downloadMbps(onProgress = { v -> ui.post { gauge?.setValue(v) } })
@@ -340,11 +513,11 @@ class MainActivity : Activity() {
             results.removeAllViews()
             renderVerdict(snap, verdict)
             renderNetworks(snap)
-            status.text = "Done. Tap Share report to send this to your provider or installer."
+            setStatusNow("Done. Tap Share report to send this to your provider or installer.")
         }
     }
 
-    // ---------------------------------------------------------------- rendering
+    // ---------------------------------------------------------------- Test tab rendering
 
     private fun sevColor(s: Severity) = when (s) {
         Severity.BAD -> red
@@ -353,103 +526,133 @@ class MainActivity : Activity() {
         Severity.GOOD -> green
     }
 
+    private fun sevIcon(s: Severity) = when (s) {
+        Severity.BAD -> Ic.BAD
+        Severity.WARN -> Ic.WARN
+        Severity.INFO -> Ic.INFO
+        Severity.GOOD -> Ic.CHECK
+    }
+
     private fun renderVerdict(s: Snapshot, v: Verdict) {
         val hasIssues = v.findings.any { it.severity == Severity.BAD || it.severity == Severity.WARN }
-        val (c1, c2, tag) = when {
-            v.culprit == Culprit.NO_DATA -> Triple(Color.parseColor("#475569"), Color.parseColor("#64748B"), "NO DATA")
-            v.culprit == Culprit.NONE && !hasIssues -> Triple(Color.parseColor("#059669"), Color.parseColor("#10B981"), "ALL CLEAR")
-            v.culprit == Culprit.NONE -> Triple(Color.parseColor("#D97706"), Color.parseColor("#F59E0B"), "WORTH A LOOK")
-            else -> Triple(Color.parseColor("#DC2626"), Color.parseColor("#F97316"), "PROBLEM FOUND")
+        val parts = when {
+            v.culprit == Culprit.NO_DATA ->
+                arrayOf(Color.parseColor("#475569"), Color.parseColor("#64748B"), "NO DATA", Ic.INFO)
+            v.culprit == Culprit.NONE && !hasIssues ->
+                arrayOf(Color.parseColor("#059669"), Color.parseColor("#10B981"), "ALL CLEAR", Ic.CHECK)
+            v.culprit == Culprit.NONE ->
+                arrayOf(Color.parseColor("#D97706"), Color.parseColor("#F59E0B"), "WORTH A LOOK", Ic.WARN)
+            else ->
+                arrayOf(Color.parseColor("#DC2626"), Color.parseColor("#F97316"), "PROBLEM FOUND", Ic.BAD)
         }
         val head = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(16), dp(18), dp(18))
-            background = gradient(c1, c2, 20)
-            addView(text(tag, 12f, bold = true, color = Color.parseColor("#CCFFFFFF")).apply { letterSpacing = 0.16f })
-            addView(text(v.headline, 20f, bold = true, color = Color.WHITE), lp(top = 6))
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            background = gradient(parts[0] as Int, parts[1] as Int, 22)
         }
+        val badge = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                setShape(GradientDrawable.OVAL)
+                setColor(Color.argb(60, 255, 255, 255))
+            }
+            addView(IconView(this@MainActivity, parts[3] as Ic, Color.WHITE, 26), FrameLayout.LayoutParams(WRAP, WRAP, Gravity.CENTER))
+        }
+        head.addView(badge, LinearLayout.LayoutParams(dp(48), dp(48)))
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(text(parts[2] as String, 12f, bold = true, color = Color.parseColor("#CCFFFFFF")).apply { letterSpacing = 0.16f })
+            addView(text(v.headline, 19f, bold = true, color = Color.WHITE), lp(top = 4))
+        }
+        head.addView(col, LinearLayout.LayoutParams(0, WRAP, 1f).apply { leftMargin = dp(14) })
         addCard(head)
 
-        // Numbers
-        val nums = card().apply {
-            val speed = row()
-            speed.addView(stat("DOWNLOAD", s.downMbps?.let { "%.0f".format(it) } ?: "—", "Mbps", cyan), weight())
-            speed.addView(stat("UPLOAD", s.upMbps?.let { "%.0f".format(it) } ?: "—", "Mbps", violet), weight())
-            addView(speed)
-            val lat = row()
-            lat.addView(stat("TO ROUTER", ms(s.gateway), "ms", textPri), weight())
-            lat.addView(stat("TO INTERNET", ms(s.internet), "ms", textPri), weight())
-            addView(lat, lp(top = 14))
-        }
-        addCard(nums)
+        // Four stat tiles.
+        val r1 = row()
+        r1.addView(stat("DOWNLOAD", s.downMbps?.let { "%.0f".format(it) } ?: "—", "Mbps", cyan), statLp())
+        r1.addView(stat("UPLOAD", s.upMbps?.let { "%.0f".format(it) } ?: "—", "Mbps", violet), statLp())
+        val r2 = row()
+        r2.addView(stat("TO ROUTER", ms(s.gateway), "ms", textPri), statLp())
+        r2.addView(stat("TO INTERNET", ms(s.internet), "ms", textPri), statLp())
+        results.addView(r1, lp(top = 6))
+        results.addView(r2, lp(top = 0))
 
         for (f in v.findings) {
-            // Colored accent bar on the left shows severity at a glance.
-            val box = LinearLayout(this).apply {
+            val c = sevColor(f.severity)
+            val box = card().apply {
                 orientation = LinearLayout.HORIZONTAL
-                background = shape(surface, 16, line)
-                clipToOutline = true
+                gravity = Gravity.TOP
             }
-            box.addView(
-                View(this).apply { setBackgroundColor(sevColor(f.severity)) },
-                LinearLayout.LayoutParams(dp(5), LinearLayout.LayoutParams.MATCH_PARENT),
-            )
-            val col = LinearLayout(this).apply {
+            box.addView(iconCircle(sevIcon(f.severity), c))
+            val col2 = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(14), dp(12), dp(14), dp(12))
-                addView(text(f.title, 15f, bold = true, color = sevColor(f.severity)))
+                addView(text(f.title, 15f, bold = true, color = c))
                 if (f.detail.isNotBlank()) addView(text(f.detail, 14f), lp(top = 3))
                 if (f.fix.isNotBlank()) addView(text("What to do: " + f.fix, 14f, color = grey), lp(top = 5))
             }
-            box.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            box.addView(col2, LinearLayout.LayoutParams(0, WRAP, 1f).apply { leftMargin = dp(14) })
             addCard(box)
         }
     }
 
     private fun ms(l: Latency?) = l?.avgMs?.let { if (it >= 100) "%.0f".format(it) else "%.1f".format(it) } ?: "—"
 
+    private fun statLp() = LinearLayout.LayoutParams(0, WRAP, 1f).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) }
+
     private fun stat(label: String, value: String, unit: String, valueColor: Int) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER_HORIZONTAL
+        setPadding(dp(8), dp(14), dp(8), dp(12))
+        background = shape(surface, 18, line)
         addView(text(label, 11f, color = grey).apply { letterSpacing = 0.14f })
-        addView(text(value, 32f, bold = true, color = valueColor))
+        addView(text(value, 30f, bold = true, color = valueColor))
         addView(text(unit, 12f, color = grey))
     }
 
-    private fun renderNetworks(s: Snapshot) {
-        val link = s.link
-        addCard(card().apply {
-            if (link == null) {
-                addView(text("Nodes", 16f, bold = true))
-                addView(text("Connect to Wi-Fi to see which node you're on.", 14f), lp(top = 4))
-            } else {
-                addView(text("Nodes of \"${link.ssid}\"", 16f, bold = true))
-                addView(text("Tap a node to name it (Kitchen, Patio…). The one marked ● is the one you're connected to.", 13f, color = grey), lp(top = 2))
-                val mine = s.aps.filter { it.ssid == link.ssid }.sortedByDescending { it.rssi }
-                // Show the connected BSSID even if the scan missed it.
-                val shown = if (mine.none { it.bssid == link.bssid })
-                    listOf(com.netdoc.core.Ap(link.ssid, link.bssid, link.rssi, link.freqMhz)) + mine else mine
-                for (a in shown) {
-                    val here = a.bssid == link.bssid
-                    val name = s.nodeNames[a.bssid]
-                    val label = (if (here) "● " else "○ ") + (name ?: "Unnamed (…${a.bssid.takeLast(5)})")
-                    val line = text(
-                        "$label\n${a.rssi} dBm · ${Channels.band(a.freqMhz)} ch ${Channels.channel(a.freqMhz)}" +
-                            if (here) "  ← you are here" else "",
-                        14f, bold = here, color = if (here) green else textPri,
-                    ).apply {
-                        setPadding(dp(10), dp(8), dp(10), dp(8))
-                        if (here) background = shape(Color.parseColor("#0F2A2A"), 12)
-                        setOnClickListener { nameDialog(a.bssid, name) }
-                    }
-                    addView(line, lp(top = 6))
-                }
-            }
-        })
+    // ---------------------------------------------------------------- Nodes tab rendering
 
-        // Neighbors & crowding
+    private fun renderNetworks(s: Snapshot) {
+        nodesBox.removeAllViews()
+        val link = s.link
+        if (link == null) {
+            addCard(emptyCard(Ic.WIFI, "Not on Wi-Fi", "Connect to your Wi-Fi to see which node you're on."), nodesBox)
+        } else {
+            addCard(text("Nodes of \"${link.ssid}\"", 16f, bold = true), nodesBox)
+            nodesBox.addView(text("Tap a node to name it (Kitchen, Patio…).", 13f, color = grey), lp(top = 2))
+            val mine = s.aps.filter { it.ssid == link.ssid }.sortedByDescending { it.rssi }
+            // Show the connected BSSID even if the scan missed it.
+            val shown = if (mine.none { it.bssid == link.bssid })
+                listOf(com.netdoc.core.Ap(link.ssid, link.bssid, link.rssi, link.freqMhz)) + mine else mine
+            for (a in shown) {
+                val here = a.bssid == link.bssid
+                val name = s.nodeNames[a.bssid]
+                val gc = gradeColor(Heatmap.grade(a.rssi))
+                val box = card(if (here) Color.parseColor("#0F2A2A") else surface).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    if (here) background = shape(Color.parseColor("#0F2A2A"), 20, green)
+                    isClickable = true
+                    setOnClickListener { nameDialog(a.bssid, name) }
+                }
+                box.addView(iconCircle(Ic.WIFI, gc))
+                val col = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(text(name ?: "Unnamed (…${a.bssid.takeLast(5)})", 15f, bold = true))
+                    addView(
+                        text("${a.rssi} dBm · ${Channels.band(a.freqMhz)} · ch ${Channels.channel(a.freqMhz)}", 13f, color = grey),
+                        lp(top = 2),
+                    )
+                }
+                box.addView(col, LinearLayout.LayoutParams(0, WRAP, 1f).apply { leftMargin = dp(14) })
+                if (here) box.addView(pill("YOU", green))
+                box.press()
+                addCard(box, nodesBox)
+            }
+        }
+
+        // Neighbors and channel crowding.
         val others = if (link != null) s.aps.filter { it.ssid != link.ssid } else s.aps
-        addCard(card().apply {
+        val neighbors = card().apply {
             addView(text("Other networks you can hear", 16f, bold = true))
             if (link != null) {
                 val band = Channels.band(link.freqMhz)
@@ -459,27 +662,60 @@ class MainActivity : Activity() {
                 addView(
                     text("Your channel $ch ($band): $lvl crowding, $n nearby networks overlap it.", 14f,
                         color = when (lvl) { "high" -> red; "moderate" -> amber; else -> green }),
-                    lp(top = 4),
+                    lp(top = 6),
                 )
                 if (band == Channels.B24) {
-                    val parts = listOf(1, 6, 11).joinToString("   ") {
+                    val ps = listOf(1, 6, 11).joinToString("   ") {
                         "ch $it: " + Channels.level(Channels.congestionAt(Channels.B24, it, others))
                     }
-                    addView(text("2.4 GHz channels → $parts", 13f, color = grey), lp(top = 2))
+                    addView(text("2.4 GHz channels → $ps", 13f, color = grey), lp(top = 2))
                 }
             }
             val bySsid = others.groupBy { it.ssid }
                 .map { (ssid, list) -> ssid to list.maxByOrNull { it.rssi }!! }
                 .sortedByDescending { it.second.rssi }
                 .take(15)
-            if (bySsid.isEmpty()) addView(text("None found. Android may have throttled the scan; wait a minute and retry.", 13f, color = grey), lp(top = 6))
-            for ((ssid, a) in bySsid) {
-                addView(
-                    text("$ssid   ${a.rssi} dBm · ${Channels.band(a.freqMhz)} ch ${Channels.channel(a.freqMhz)}", 13f),
-                    lp(top = 4),
-                )
+            if (bySsid.isEmpty()) {
+                addView(text("None found. Android may have throttled the scan; wait a minute and retry.", 13f, color = grey), lp(top = 8))
             }
-        })
+            for ((ssid, a) in bySsid) {
+                val r = row().apply { gravity = Gravity.CENTER_VERTICAL }
+                r.addView(text(ssid.ifBlank { "(hidden)" }, 14f), LinearLayout.LayoutParams(0, WRAP, 1f))
+                r.addView(text("${a.rssi} dBm · ${Channels.band(a.freqMhz)} ch ${Channels.channel(a.freqMhz)}", 12f, color = grey))
+                addView(r, lp(top = 8))
+            }
+        }
+        addCard(neighbors, nodesBox)
+    }
+
+    // ---------------------------------------------------------------- History tab
+
+    private fun renderHistory() {
+        historyBox.removeAllViews()
+        val items = store.history()
+        if (items.isEmpty()) {
+            addCard(emptyCard(Ic.CLOCK, "No tests yet", "Run a test from the Test tab and it will show up here."), historyBox)
+            return
+        }
+        val fmt = SimpleDateFormat("MMM d, HH:mm", Locale.US)
+        for (e in items.take(30)) {
+            val c = card()
+            c.addView(text("${fmt.format(Date(e.time))} · ${e.node}", 12f, color = grey))
+            val nums = row().apply { gravity = Gravity.CENTER_VERTICAL }
+            nums.addView(text("↓ " + (e.down?.let { "%.0f".format(it) } ?: "—"), 22f, bold = true, color = cyan))
+            nums.addView(
+                text("↑ " + (e.up?.let { "%.0f".format(it) } ?: "—"), 22f, bold = true, color = violet),
+                LinearLayout.LayoutParams(WRAP, WRAP).apply { leftMargin = dp(18) },
+            )
+            nums.addView(
+                text("Mbps", 12f, color = grey),
+                LinearLayout.LayoutParams(WRAP, WRAP).apply { leftMargin = dp(8) },
+            )
+            c.addView(nums, lp(top = 4))
+            val router = e.gwMs?.let { "router %.0f ms".format(it) } ?: "router —"
+            c.addView(text("${e.headline}  ·  $router", 13f), lp(top = 4))
+            addCard(c, historyBox)
+        }
     }
 
     // ---------------------------------------------------------------- dialogs & sharing
@@ -524,18 +760,6 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun historyDialog() {
-        val items = store.history()
-        val fmt = SimpleDateFormat("MMM d HH:mm", Locale.US)
-        val body = if (items.isEmpty()) "No tests yet." else items.take(30).joinToString("\n\n") {
-            val d = it.down?.let { v -> "↓%.0f".format(v) } ?: "↓—"
-            val u = it.up?.let { v -> "↑%.0f".format(v) } ?: "↑—"
-            val g = it.gwMs?.let { v -> "router %.0f ms".format(v) } ?: "router —"
-            "${fmt.format(Date(it.time))} · ${it.node} · $d $u · $g\n${it.headline}"
-        }
-        AlertDialog.Builder(this).setTitle("Recent tests").setMessage(body).setPositiveButton("Close", null).show()
-    }
-
     // ---------------------------------------------------------------- self-update (sideload builds only)
 
     @Suppress("DEPRECATION")
@@ -544,18 +768,18 @@ class MainActivity : Activity() {
 
     /** Looks at the latest GitHub release. Silent checks only show the banner; manual checks also report in the status line. */
     private fun checkUpdate(silent: Boolean) {
-        if (!silent) status.text = "Checking for updates…"
+        if (!silent) setStatusNow("Checking for updates…")
         Thread {
             val info = try { Updater.fetchLatest() } catch (e: Exception) { null }
             val mine = installedBuild()
             ui.post {
                 if (info == null) {
-                    if (!silent) status.text = "Couldn't check for updates. Are you online?"
+                    if (!silent) setStatusNow("Couldn't check for updates. Are you online?")
                 } else if (info.versionCode > mine) {
                     showUpdateBanner(info, mine)
-                    if (!silent) status.text = "Update available: build ${info.versionCode}."
+                    if (!silent) setStatusNow("Update available: build ${info.versionCode}.")
                 } else if (!silent) {
-                    status.text = "You're on the latest version (build $mine)."
+                    setStatusNow("You're on the latest version (build $mine).")
                 }
             }
         }.start()
@@ -567,14 +791,19 @@ class MainActivity : Activity() {
         val c = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14))
-            background = shape(Color.parseColor("#0C2A33"), 18, cyan)
-            addView(text("Update available", 16f, bold = true, color = cyan))
-            addView(text("Build ${info.versionCode} is ready. You have build $mine.", 14f), lp(top = 2))
+            background = shape(Color.parseColor("#0C2A33"), 20, cyan)
         }
-        c.addView(
-            primaryButton("Update now") { startUpdate(info) },
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48)).apply { topMargin = dp(12) },
-        )
+        val top = row().apply { gravity = Gravity.CENTER_VERTICAL }
+        top.addView(iconCircle(Ic.DOWNLOAD, cyan))
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(text("Update available", 16f, bold = true, color = cyan))
+            addView(text("Build ${info.versionCode} is ready. You have build $mine.", 13f), lp(top = 2))
+        }
+        top.addView(col, LinearLayout.LayoutParams(0, WRAP, 1f).apply { leftMargin = dp(14) })
+        c.addView(top)
+        val (btn, _) = heroButton("Update now", Ic.DOWNLOAD) { startUpdate(info) }
+        c.addView(btn, LinearLayout.LayoutParams(MATCH, dp(48)).apply { topMargin = dp(12) })
         banner.addView(c)
     }
 
@@ -632,13 +861,12 @@ class MainActivity : Activity() {
             return
         }
         if (!locationOn()) {
-            status.text = "Turn on Location from your quick settings, then try again."
+            setStatusNow("Turn on Location from your quick settings, then try again.")
             return
         }
         running = true
-        runBtn.isEnabled = false
-        scanBtn.isEnabled = false
-        setStatus("Measuring $room…")
+        setBusy(true)
+        setStatusNow("Measuring $room…")
         Thread {
             try {
                 val link = reader.link()
@@ -657,8 +885,7 @@ class MainActivity : Activity() {
             } finally {
                 ui.post {
                     running = false
-                    runBtn.isEnabled = true
-                    scanBtn.isEnabled = true
+                    setBusy(false)
                 }
             }
         }.start()
@@ -672,63 +899,75 @@ class MainActivity : Activity() {
     }
 
     private fun showRooms() {
+        roomsBox.removeAllViews()
         val link = reader.link()
-        results.removeAllViews()
         if (link == null) {
-            addCard(card().apply { addView(text("Connect to Wi-Fi to see your room map.", 14f)) })
+            addCard(emptyCard(Ic.WIFI, "Not on Wi-Fi", "Connect to Wi-Fi to see your room map."), roomsBox)
             return
         }
         val rooms = store.rooms(link.ssid)
         val names = store.nodeNames()
-        addCard(card().apply {
-            addView(text("Room map for \"${link.ssid}\"", 16f, bold = true))
-            if (rooms.isEmpty()) {
-                addView(text("No rooms yet. Walk to a room, tap Add room reading, and name it. Repeat for each room you care about.", 14f, color = grey), lp(top = 4))
+        if (rooms.isEmpty()) {
+            addCard(
+                emptyCard(Ic.HOME, "No rooms yet", "Walk to a room, tap Add room reading, and name it. Repeat for each room you care about."),
+                roomsBox,
+            )
+        }
+        for (r in rooms) {
+            val g = Heatmap.grade(r.rssi)
+            val gc = gradeColor(g)
+            val node = names[r.bssid] ?: "node …${r.bssid.takeLast(5)}"
+            val c = card().apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
             }
-            for (r in rooms) {
-                val g = Heatmap.grade(r.rssi)
-                val node = names[r.bssid] ?: "node …${r.bssid.takeLast(5)}"
-                addView(text("${r.room}: ${Heatmap.label(g)}", 15f, bold = true, color = gradeColor(g)), lp(top = 10))
-                val barWidth = dp(((r.rssi + 95).coerceIn(4, 55)) * 5)
+            c.addView(iconCircle(Ic.HOME, gc))
+            val col = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(text(r.room, 16f, bold = true))
+                addView(text(Heatmap.label(g), 14f, bold = true, color = gc), lp(top = 1))
+                val barWidth = dp(((r.rssi + 95).coerceIn(4, 55)) * 4)
                 addView(
-                    View(this@MainActivity).apply {
-                        background = GradientDrawable().apply { setColor(gradeColor(g)); cornerRadius = dp(5).toFloat() }
-                    },
-                    LinearLayout.LayoutParams(barWidth, dp(10)).apply { topMargin = dp(3) },
+                    View(this@MainActivity).apply { background = shape(gc, 5) },
+                    LinearLayout.LayoutParams(barWidth, dp(8)).apply { topMargin = dp(6) },
                 )
-                addView(text("${r.rssi} dBm on $node", 13f, color = grey), lp(top = 2))
+                addView(text("${r.rssi} dBm on $node", 12f, color = grey), lp(top = 4))
             }
-            if (rooms.isNotEmpty()) {
-                addView(tile("Clear all rooms") {
-                    AlertDialog.Builder(this@MainActivity)
-                        .setTitle("Clear room map?")
-                        .setMessage("Removes all room readings for \"${link.ssid}\".")
-                        .setPositiveButton("Clear") { _, _ -> store.clearRooms(link.ssid); showRooms() }
-                        .setNegativeButton("Cancel", null)
-                        .show()
-                }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(46)).apply { topMargin = dp(14) })
-            }
-        })
+            c.addView(col, LinearLayout.LayoutParams(0, WRAP, 1f).apply { leftMargin = dp(14) })
+            addCard(c, roomsBox)
+        }
         val advice = Heatmap.advice(rooms, names)
         if (advice.isNotEmpty()) {
-            addCard(card().apply {
+            val a = card().apply {
                 addView(text("What to do", 16f, bold = true))
-                for (a in advice) addView(text(a, 14f), lp(top = 6))
-            })
+                for (line in advice) addView(text(line, 14f), lp(top = 6))
+            }
+            addCard(a, roomsBox)
+        }
+        if (rooms.isNotEmpty()) {
+            val clear = tile("Clear all rooms", Ic.TRASH) {
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Clear room map?")
+                    .setMessage("Removes all room readings for \"${link.ssid}\".")
+                    .setPositiveButton("Clear") { _, _ -> store.clearRooms(link.ssid); showRooms() }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+            roomsBox.addView(clear, LinearLayout.LayoutParams(MATCH, dp(48)).apply { topMargin = dp(10) })
         }
     }
 
     private fun shareReport() {
         val (snap, verdict) = last ?: run {
-            status.text = "Run a diagnosis first, then share the report."
+            setStatusNow("Run a test first, then share the report.")
             return
         }
         val roomText = snap.link?.let { Heatmap.text(store.rooms(it.ssid), store.nodeNames()) } ?: ""
-        val text = Report.build(snap, verdict, store.planDown()) + (if (roomText.isNotEmpty()) "\n$roomText" else "")
+        val body = Report.build(snap, verdict, store.planDown()) + (if (roomText.isNotEmpty()) "\n$roomText" else "")
         val send = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_SUBJECT, "Network test report")
-            putExtra(Intent.EXTRA_TEXT, text)
+            putExtra(Intent.EXTRA_TEXT, body)
         }
         startActivity(Intent.createChooser(send, "Share report"))
     }
