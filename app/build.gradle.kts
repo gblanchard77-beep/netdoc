@@ -3,8 +3,11 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-// CI passes the run number so every build has a higher versionCode than the last.
-val buildNumber = (findProperty("buildNumber") as String?)?.toIntOrNull() ?: 1
+// CI passes github.run_number so each main build is newer than the last.
+// Floor is one above the last published sideload release (versionCode=7, tag latest)
+// so an already-installed NetDoc will be offered the update even if the property is missing or stale.
+val minVersionCode = 8
+val buildNumber = maxOf((findProperty("buildNumber") as String?)?.toIntOrNull() ?: 0, minVersionCode)
 
 android {
     namespace = "com.netdoc.app"

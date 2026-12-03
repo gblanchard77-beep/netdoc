@@ -29,6 +29,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Already-installed NetDoc builds (v0.7 and earlier) look up releases/tags/latest,
+          # read versionCode=N from the notes, and download the first asset whose name ends in .apk.
+          # NetDoc.apk must stay the first asset, at this exact name, or those phones cannot update.
           cp app/build/outputs/apk/sideload/debug/app-sideload-debug.apk NetDoc.apk
+          cp NetDoc.apk Wi-Fi-Report-by-Atlas.apk
           gh release delete latest --yes --cleanup-tag || true
-          gh release create latest NetDoc.apk --title "NetDoc (latest build)" --notes "Debug build for sideloading on Android. versionCode=${{ github.run_number }}" --prerelease
+          gh release create latest NetDoc.apk Wi-Fi-Report-by-Atlas.apk             --title "Wi-Fi Report by Atlas (latest sideload build)"             --notes "Sideload debug build of Wi-Fi Report by Atlas (package com.netdoc.app). Installs over existing NetDoc test builds. versionCode=${{ github.run_number }}"             --prerelease

@@ -4,7 +4,10 @@ Android app that tells you whether slow Wi-Fi is the signal, a mesh node, a crow
 
 ## Flavors
 - `play`: the Google Play app, id `ai.atlasoperator.wifireport`. No self-updater, no install permission.
-- `sideload`: test build, id `com.netdoc.app`, can update itself from the GitHub `latest` release.
+- `sideload`: test build, same name, icon, colors, About screen and location disclosure as Play, but id `com.netdoc.app` and the public sideload signing key, so it installs over Gary's existing NetDoc install. It can update itself from the GitHub `latest` release.
+
+### How the already-installed updater finds a new build
+Phones already running NetDoc v0.7 (or earlier sideload builds) call `https://api.github.com/repos/gblanchard77-beep/netdoc/releases/tags/latest`, read `versionCode=N` from the release notes, and download the **first** asset whose name ends in `.apk`. CI therefore always uploads `NetDoc.apk` first (the download URL stays `https://github.com/gblanchard77-beep/netdoc/releases/download/latest/NetDoc.apk`) and may also attach `Wi-Fi-Report-by-Atlas.apk` as a second, identical copy. The in-app version must be higher than 7 (CI uses `github.run_number`, floored at 8). The repo is not renamed: the updater has that URL baked in.
 
 ## Build
 ```
