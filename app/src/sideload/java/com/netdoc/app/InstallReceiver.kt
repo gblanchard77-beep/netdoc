@@ -27,7 +27,7 @@ class InstallReceiver : BroadcastReceiver() {
             PackageInstaller.STATUS_FAILURE_CONFLICT,
             PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> Toast.makeText(
                 context,
-                "Update doesn't match the installed copy's signature. Uninstall NetDoc once, then install the new version.",
+                "Update doesn't match the installed copy's signature. Uninstall the app once, then install the new version.",
                 Toast.LENGTH_LONG,
             ).show()
             else -> {

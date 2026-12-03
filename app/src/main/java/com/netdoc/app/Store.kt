@@ -22,6 +22,12 @@ class Store(context: Context) {
         e.apply()
     }
 
+    fun disclosureAccepted(): Boolean = p.getBoolean("location_disclosure_ok", false)
+
+    fun setDisclosureAccepted() {
+        p.edit().putBoolean("location_disclosure_ok", true).apply()
+    }
+
     fun planDown(): Double? = if (p.contains("plan_down")) p.getFloat("plan_down", 0f).toDouble().takeIf { it > 0 } else null
 
     fun setPlanDown(mbps: Double?) {

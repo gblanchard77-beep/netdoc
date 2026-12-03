@@ -15,6 +15,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
+import android.view.WindowInsets
 import android.os.Looper
 import android.provider.Settings
 import android.text.InputType
@@ -27,6 +28,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import com.netdoc.core.Brand
 import com.netdoc.core.Channels
 import com.netdoc.core.Culprit
 import com.netdoc.core.Diagnose
@@ -76,23 +78,24 @@ class MainActivity : Activity() {
     @Volatile private var running = false
     @Volatile private var updating = false
     private var pendingScanOnly = false
+    private var pendingRoom: String? = null
     private var last: Pair<Snapshot, Verdict>? = null
     private var gauge: SpeedGauge? = null
 
-    // Dark palette: deep navy background, lighter cards, cyan accent.
-    private val bg = Color.parseColor("#0B1220")
-    private val surface = Color.parseColor("#131C30")
-    private val surface2 = Color.parseColor("#1A2640")
-    private val line = Color.parseColor("#223050")
-    private val textPri = Color.parseColor("#E8EEF9")
-    private val cyan = Color.parseColor("#22D3EE")
+    // Atlas Operator AI palette (matches atlasoperator.ai): near-black background, card #121826, accent #6EA8FF.
+    private val bg = Color.parseColor("#07090E")
+    private val surface = Color.parseColor("#121826")
+    private val surface2 = Color.parseColor("#1A2236")
+    private val line = Color.parseColor("#222B3D")
+    private val textPri = Color.parseColor("#EEF1F7")
+    private val cyan = Color.parseColor("#6EA8FF") // Atlas accent blue (name kept to limit the diff)
     private val violet = Color.parseColor("#A78BFA")
     private val red = Color.parseColor("#F87171")
     private val amber = Color.parseColor("#FBBF24")
     private val blue = Color.parseColor("#60A5FA")
     private val green = Color.parseColor("#34D399")
-    private val grey = Color.parseColor("#8FA1C2")
-    private val darkInk = Color.parseColor("#04121F")
+    private val grey = Color.parseColor("#9AA4B8")
+    private val darkInk = Color.parseColor("#06101F")
 
     // ---------------------------------------------------------------- scaffolding
 
@@ -109,10 +112,22 @@ class MainActivity : Activity() {
         buildNodesScreen(content)
         buildRoomsScreen(content)
         buildHistoryScreen(content)
+        buildAboutScreen(content)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(bg)
+        }
+        // Targeting Android 15+ makes the app draw edge to edge, so keep content clear of the system bars.
+        root.setOnApplyWindowInsetsListener { v, insets ->
+            if (Build.VERSION.SDK_INT >= 30) {
+                val b = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                v.setPadding(b.left, b.top, b.right, b.bottom)
+            } else {
+                @Suppress("DEPRECATION")
+                v.setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop, insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
+            }
+            insets
         }
         root.addView(content, LinearLayout.LayoutParams(MATCH, 0, 1f))
         root.addView(View(this).apply { setBackgroundColor(line) }, LinearLayout.LayoutParams(MATCH, dp(1)))
@@ -141,7 +156,7 @@ class MainActivity : Activity() {
     }
 
     private fun buildTestScreen(host: FrameLayout) {
-        val col = screen("NetDoc", "Find out what's really wrong with your Wi-Fi.", host)
+        val col = screen(Brand.NAME, "Find out what's really wrong with your Wi-Fi.", host)
 
         // Hero: the ring gauge and one status line.
         val g = SpeedGauge(this).also { it.idle() }
@@ -183,6 +198,10 @@ class MainActivity : Activity() {
             )
         }
         col.addView(foot, lp(top = 16))
+        col.addView(
+            text("by Atlas Operator AI", 12f, color = grey).apply { gravity = Gravity.CENTER_HORIZONTAL },
+            lp(top = 2),
+        )
     }
 
     private fun buildNodesScreen(host: FrameLayout) {
@@ -215,13 +234,76 @@ class MainActivity : Activity() {
         col.addView(historyBox, lp(top = 8))
     }
 
+    private fun buildAboutScreen(host: FrameLayout) {
+        val col = screen("About", "${Brand.FULL_NAME}. Free, no ads, no account.", host)
+
+        val what = card().apply {
+            addView(text("What it does", 16f, bold = true))
+            addView(
+                text(
+                    "Tells you whether slow Wi-Fi is the signal, the mesh node you are on, crowded channels, your router link, " +
+                        "DNS, or your internet provider, then lists plain-language fixes.",
+                    14f,
+                ),
+                lp(top = 6),
+            )
+        }
+        addCard(what, col)
+
+        val privacy = card().apply {
+            addView(text("Your privacy", 16f, bold = true))
+            addView(
+                text(
+                    "Android asks for Location only because it hides Wi-Fi names and signal details without it. " +
+                        "${Brand.NAME} does not read, store or send where you are. Network names, node names, room readings " +
+                        "and test history stay on this phone. There is no account, no ads and no tracking. " +
+                        "The speed test downloads and uploads test data with Cloudflare, so Cloudflare sees your IP address, " +
+                        "like any website would, and the app sends small connection-timing checks to your router and to " +
+                        "public DNS servers 1.1.1.1 and 8.8.8.8. A report is shared only when you tap Share report.",
+                    14f,
+                ),
+                lp(top = 6),
+            )
+        }
+        addCard(privacy, col)
+
+        val seller = card().apply {
+            addView(text("Published by", 16f, bold = true))
+            addView(text(Brand.SELLER, 14f), lp(top = 6))
+            addView(text(Brand.ADDRESS, 13f, color = grey), lp(top = 2))
+            addView(text(Brand.EMAIL, 13f, color = grey), lp(top = 2))
+            addView(text("Version ${installedVersionName()} (build ${installedBuild()})", 12f, color = grey), lp(top = 8))
+        }
+        addCard(seller, col)
+
+        val links = row()
+        links.addView(tile("Website", Ic.HOME) { openLink(Brand.SITE) }, tileLp())
+        links.addView(tile("Privacy policy", Ic.INFO) { openLink(Brand.PRIVACY) }, tileLp())
+        col.addView(links, lp(top = 12))
+        val contact = row()
+        contact.addView(tile("Email us", Ic.SHARE) { openLink("mailto:${Brand.EMAIL}") }, tileLp())
+        col.addView(contact, lp(top = 0))
+    }
+
+    private fun openLink(url: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (e: Exception) {
+            setStatusNow("No app on this phone can open that link.")
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun installedVersionName(): String =
+        try { packageManager.getPackageInfo(packageName, 0).versionName ?: "?" } catch (e: Exception) { "?" }
+
     private fun buildNav(): LinearLayout {
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(surface)
             setPadding(0, dp(8), 0, dp(8))
         }
-        val items = listOf(Ic.GAUGE to "Test", Ic.WIFI to "Nodes", Ic.HOME to "Rooms", Ic.CLOCK to "History")
+        val items = listOf(Ic.GAUGE to "Test", Ic.WIFI to "Nodes", Ic.HOME to "Rooms", Ic.CLOCK to "History", Ic.INFO to "About")
         for ((i, navItem) in items.withIndex()) {
             val icon = IconView(this, navItem.first, grey, 22)
             val pill = FrameLayout(this).apply {
@@ -248,7 +330,7 @@ class MainActivity : Activity() {
         for ((i, s) in screens.withIndex()) s.visibility = if (i == index) View.VISIBLE else View.GONE
         for (i in navPills.indices) {
             val on = i == index
-            navPills[i].background = if (on) shape(Color.argb(46, 34, 211, 238), 15) else null
+            navPills[i].background = if (on) shape(Color.argb(46, 110, 168, 255), 15) else null
             navIcons[i].setTint(if (on) cyan else grey)
             navLabels[i].setTextColor(if (on) cyan else grey)
         }
@@ -300,7 +382,7 @@ class MainActivity : Activity() {
         val b = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            background = gradient(cyan, Color.parseColor("#3B82F6"), 20)
+            background = gradient(cyan, Color.parseColor("#A78BFA"), 20)
             isClickable = true
             setOnClickListener { onClick() }
         }
@@ -407,20 +489,57 @@ class MainActivity : Activity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-            start(pendingScanOnly)
+            val room = pendingRoom
+            pendingRoom = null
+            if (room != null) measureRoom(room) else start(pendingScanOnly)
         } else {
+            pendingRoom = null
             setStatusNow(
-                "NetDoc needs Location permission only because Android requires it to read Wi-Fi details. " +
-                    "Nothing about your location is stored or sent.",
+                "${Brand.NAME} needs Location permission only because Android requires it to read Wi-Fi details. " +
+                    "Nothing about your location is stored or sent. You can allow it later from the Start test button.",
             )
         }
+    }
+
+    /**
+     * Prominent disclosure. Shown before Android's own Location prompt until the user has agreed once;
+     * the system prompt is never shown without it.
+     */
+    private fun askForLocation() {
+        val ask = { requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION), 1) }
+        if (store.disclosureAccepted()) {
+            ask()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Why ${Brand.NAME} asks for Location")
+            .setMessage(
+                "${Brand.NAME} needs access to your device's precise location permission so Android will let it see " +
+                    "the Wi-Fi network you are connected to and the nearby Wi-Fi networks and mesh nodes (their names, " +
+                    "signal strength and channel).\n\n" +
+                    "It uses this only while the app is open and only when you tap Start test, Scan nodes or Add room reading, " +
+                    "to find out whether your slow Wi-Fi is the signal, a mesh node, a crowded channel or your provider.\n\n" +
+                    "It does not read, collect, store or send where you are. Network names and test history stay on your phone. " +
+                    "Nothing is shared unless you tap Share report.\n\n" +
+                    "Privacy policy: ${Brand.PRIVACY}",
+            )
+            .setPositiveButton("Agree and continue") { _, _ ->
+                store.setDisclosureAccepted()
+                ask()
+            }
+            .setNegativeButton("No thanks") { _, _ ->
+                pendingRoom = null
+                setStatusNow("No problem. Tests that read Wi-Fi details need Location, so nothing was started.")
+            }
+            .setCancelable(false)
+            .show()
     }
 
     private fun start(scanOnly: Boolean) {
         if (running) return
         if (!hasPerm()) {
             pendingScanOnly = scanOnly
-            requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION), 1)
+            askForLocation()
             return
         }
         if (!locationOn()) {
@@ -753,7 +872,7 @@ class MainActivity : Activity() {
         }
         AlertDialog.Builder(this)
             .setTitle("Your plan's download speed (Mbps)")
-            .setMessage("From your internet bill. NetDoc uses it to tell you if you're getting what you pay for. Leave empty to clear.")
+            .setMessage("From your internet bill. ${Brand.NAME} uses it to tell you if you're getting what you pay for. Leave empty to clear.")
             .setView(input)
             .setPositiveButton("Save") { _, _ -> store.setPlanDown(input.text.toString().toDoubleOrNull()) }
             .setNegativeButton("Cancel", null)
@@ -791,7 +910,7 @@ class MainActivity : Activity() {
         val c = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14))
-            background = shape(Color.parseColor("#0C2A33"), 20, cyan)
+            background = shape(Color.parseColor("#12203A"), 20, cyan)
         }
         val top = row().apply { gravity = Gravity.CENTER_VERTICAL }
         top.addView(iconCircle(Ic.DOWNLOAD, cyan))
@@ -811,8 +930,8 @@ class MainActivity : Activity() {
         if (updating) return
         if (!packageManager.canRequestPackageInstalls()) {
             AlertDialog.Builder(this)
-                .setTitle("Allow NetDoc to update itself")
-                .setMessage("Android needs your OK once. On the next screen, turn on the switch for NetDoc, then come back and tap Update now.")
+                .setTitle("Allow ${Brand.NAME} to update itself")
+                .setMessage("Android needs your OK once. On the next screen, turn on the switch for ${Brand.NAME}, then come back and tap Update now.")
                 .setPositiveButton("Continue") { _, _ ->
                     startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
                 }
@@ -857,7 +976,8 @@ class MainActivity : Activity() {
 
     private fun measureRoom(room: String) {
         if (!hasPerm()) {
-            requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION), 1)
+            pendingRoom = room
+            askForLocation()
             return
         }
         if (!locationOn()) {

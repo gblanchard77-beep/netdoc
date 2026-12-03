@@ -3,17 +3,20 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-// CI passes the run number so every build has a higher versionCode than the last.
-val buildNumber = (findProperty("buildNumber") as String?)?.toIntOrNull() ?: 1
+// CI passes github.run_number so each main build is newer than the last.
+// Floor is one above the last published sideload release (versionCode=7, tag latest)
+// so an already-installed NetDoc will be offered the update even if the property is missing or stale.
+val minVersionCode = 8
+val buildNumber = maxOf((findProperty("buildNumber") as String?)?.toIntOrNull() ?: 0, minVersionCode)
 
 android {
     namespace = "com.netdoc.app"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.netdoc.app"
         minSdk = 26
-        targetSdk = 34
+        targetSdk = 36
         versionCode = buildNumber
         versionName = "0.$buildNumber"
     }
@@ -32,14 +35,23 @@ android {
 
     buildTypes {
         debug { signingConfig = signingConfigs.getByName("shared") }
-        release { isMinifyEnabled = false }
+        release {
+            isMinifyEnabled = false
+            isDebuggable = false
+            // Deliberately no signingConfig: the Play upload key lives outside this repo and is applied on the box.
+        }
     }
 
     // "sideload" can update itself from GitHub; "play" never does (Google Play forbids self-updating apps).
+    // "play" is the Wi-Fi Report by Atlas store app and needs its own id: the old com.netdoc.app stays with sideload
+    // so existing test installs keep updating.
     flavorDimensions += "dist"
     productFlavors {
         create("sideload") { dimension = "dist" }
-        create("play") { dimension = "dist" }
+        create("play") {
+            dimension = "dist"
+            applicationId = "ai.atlasoperator.wifireport"
+        }
     }
 
     compileOptions {
