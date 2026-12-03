@@ -18,8 +18,8 @@ object Diagnose {
             out += Finding(
                 Severity.INFO,
                 "Can't read your Wi-Fi connection",
-                "Either this phone isn't on Wi-Fi, or Android is hiding Wi-Fi details from NetDoc.",
-                "Turn on Location, allow location access for NetDoc, connect to Wi-Fi, and run again.",
+                "Either this phone isn't on Wi-Fi, or Android is hiding Wi-Fi details from ${Brand.NAME}.",
+                "Turn on Location, allow location access for ${Brand.NAME}, connect to Wi-Fi, and run again.",
             )
         } else {
             val band = Channels.band(link.freqMhz)
@@ -90,8 +90,8 @@ object Diagnose {
                     Severity.WARN,
                     "Crowded airwaves on channel $ch ($band)",
                     "$count nearby networks overlap your channel at usable strength.$extra",
-                    if (band == Channels.B24) "Use 5 GHz where you can. If your router lets you pick a channel, choose the quiet one; auto-channel systems (like eero) may need a restart to re-pick."
-                    else "If your router lets you pick a channel, choose a quieter one; auto-channel systems (like eero) may need a restart to re-pick.",
+                    if (band == Channels.B24) "Use 5 GHz where you can. If your router lets you pick a channel, choose the quiet one; auto-channel routers may need a restart to re-pick."
+                    else "If your router lets you pick a channel, choose a quieter one; auto-channel routers may need a restart to re-pick.",
                 )
             } else if (level == "moderate") {
                 out += Finding(
