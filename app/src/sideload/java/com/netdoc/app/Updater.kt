@@ -16,7 +16,9 @@ import java.security.MessageDigest
 object Updater {
     const val enabled = true
 
-    private const val API = "https://api.github.com/repos/gblanchard77-beep/netdoc/releases/tags/latest"
+    // Already-installed NetDoc builds use this exact URL. Do not change the repo, the
+        // "latest" tag, or the requirement that the release notes contain versionCode=N.
+        private const val API = "https://api.github.com/repos/gblanchard77-beep/netdoc/releases/tags/latest"
 
     /** Blocking. Returns null if the release can't be read. */
     fun fetchLatest(): ReleaseInfo? {

@@ -45,4 +45,18 @@ class UpdateTest {
         assertFalse(Update.isNewer(6, 6))
         assertFalse(Update.isNewer(5, 6))
     }
+
+
+    @Test fun prefersHistoricalAssetNameWhenASecondApkIsListedFirst() {
+        val r = Update.parse(
+            """{"body": "versionCode=8", "name": "Wi-Fi Report by Atlas (latest sideload build)",
+                "assets": [
+                  {"name": "Wi-Fi-Report-by-Atlas.apk", "browser_download_url": "https://example.com/new.apk"},
+                  {"name": "NetDoc.apk", "digest": "sha256:abc123", "browser_download_url": "https://github.com/gblanchard77-beep/netdoc/releases/download/latest/NetDoc.apk"}
+                ]}"""
+        )!!
+        assertEquals(8, r.versionCode)
+        assertEquals("https://github.com/gblanchard77-beep/netdoc/releases/download/latest/NetDoc.apk", r.url)
+        assertEquals("abc123", r.sha256)
+    }
 }
