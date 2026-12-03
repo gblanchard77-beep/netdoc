@@ -258,7 +258,8 @@ class MainActivity : Activity() {
                         "${Brand.NAME} does not read, store or send where you are. Network names, node names, room readings " +
                         "and test history stay on this phone. There is no account, no ads and no tracking. " +
                         "The speed test downloads and uploads test data with Cloudflare, so Cloudflare sees your IP address, " +
-                        "like any website would. A report is shared only when you tap Share report.",
+                        "like any website would, and the app sends small connection-timing checks to your router and to " +
+                        "public DNS servers 1.1.1.1 and 8.8.8.8. A report is shared only when you tap Share report.",
                     14f,
                 ),
                 lp(top = 6),
