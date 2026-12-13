@@ -118,7 +118,7 @@ class SpeedGauge(context: Context) : View(context) {
         arc.strokeWidth = stroke
 
         // The dial is a 240-degree arc; its lowest points sit half a radius below center.
-        val r = min((height - 2 * stroke) / 1.5f, width / 2f - stroke)
+        val r = min((height - 2.3f * stroke - 2 * density) / 1.5f, width / 2f - stroke)
         val cx = width / 2f
         val cy = stroke + r
         val box = RectF(cx - r, cy - r, cx + r, cy + r)

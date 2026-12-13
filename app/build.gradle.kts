@@ -4,9 +4,9 @@ plugins {
 }
 
 // CI passes github.run_number so each main build is newer than the last.
-// Floor is one above the last published sideload release (versionCode=7, tag latest)
+// Floor is one above the last published sideload release (versionCode=8 as of v0.8; Play v9 is the first Play upload)
 // so an already-installed NetDoc will be offered the update even if the property is missing or stale.
-val minVersionCode = 8
+val minVersionCode = 9
 val buildNumber = maxOf((findProperty("buildNumber") as String?)?.toIntOrNull() ?: 0, minVersionCode)
 
 android {
